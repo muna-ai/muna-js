@@ -10,7 +10,7 @@ export const INTEGER_DTYPES: Dtype[] = [
     "uint8", "uint16", "uint32", "uint64"
 ];
 
-export const FLOAT_DTYPES: Dtype[] = ["float32", "float64"];
+export const FLOAT_DTYPES: Dtype[] = ["float16", "bfloat16", "float32", "float64"];
 
 export interface GetParameterInput {
     /**
@@ -25,18 +25,17 @@ export interface GetParameterInput {
 }
 
 /**
- * Get the first parameter with the given data type and denotation.
+ * Get an unambiguous parameter with the given data type and denotation.
  * Mirrors `get_parameter` in muna-py (`muna/beta/annotations.py`).
- * @returns Parameter index and parameter, or `[null, null]` if no parameter matches.
+ * @returns Parameter index and parameter, or `[null, null]` unless exactly one matches.
  */
 export function getParameter(
     parameters: Parameter[],
     { dtype, denotation }: GetParameterInput
 ): [number, Parameter] | [null, null] {
     const dtypes = Array.isArray(dtype) ? dtype : [dtype];
-    const index = parameters.findIndex(param =>
-        dtypes.includes(param.dtype) &&
-        (!denotation || param.denotation === denotation)
-    );
+    const matches = parameters.map((param, index) => ({ param, index })).filter(({ param }) =>
+        dtypes.includes(param.dtype) && (denotation == null || param.denotation === denotation));
+    const index = matches.length === 1 ? matches[0].index : -1;
     return index >= 0 ? [index, parameters[index]] : [null, null];
 }

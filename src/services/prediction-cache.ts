@@ -12,7 +12,8 @@ const REFRESH_RETRY_MS = 60 * 60 * 1000;
 
 export interface PredictionCacheKey {
     tag: string;
-    clientId: string;
+    target: string;
+    computeArchitecture?: string | null;
     configurationId?: string;
 }
 
@@ -55,7 +56,7 @@ interface PredictionCacheEntry {
 }
 
 /**
- * Persistent cache of raw predictions, keyed by tag, client, and configuration.
+ * Persistent cache of raw predictions, keyed by tag, target, compute architecture, and configuration.
  * Mirrors `PredictionService::get_or_refresh_prediction` in muna-rs.
  */
 export class PredictionCache {
@@ -190,10 +191,11 @@ export class PredictionCache {
 
 export function createPredictionCacheKey({
     tag,
-    clientId,
+    target,
+    computeArchitecture,
     configurationId
 }: PredictionCacheKey): string {
-    return JSON.stringify([tag, clientId, configurationId ?? null]);
+    return JSON.stringify([tag, target, computeArchitecture ?? null, configurationId ?? null]);
 }
 
 export function parseJwtExpiration(token: string): {

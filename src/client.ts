@@ -12,6 +12,10 @@ export interface RequestInput {
      */
     path: string;
     /**
+     * Override the client's API URL for this request.
+     */
+    baseUrl?: string;
+    /**
      * Request method.
      * Defaults to `GET`.
      */
@@ -41,6 +45,11 @@ export class MunaClient {
      */
     public readonly url: string;
 
+    /**
+     * Remote inference URL.
+     */
+    public readonly inferenceUrl: string;
+
     private readonly auth: string;
     private static readonly URL: string = "https://api.muna.ai/v1";
 
@@ -50,10 +59,12 @@ export class MunaClient {
      */
     public constructor({
         accessKey = getEnv("MUNA_ACCESS_KEY") ?? getEnv("FXN_ACCESS_KEY"),
-        url = getEnv("MUNA_API_URL") ?? getEnv("FXN_API_URL") ?? MunaClient.URL
+        url = getEnv("MUNA_API_URL") ?? getEnv("FXN_API_URL") ?? MunaClient.URL,
+        inferenceUrl = getEnv("MUNA_INFERENCE_URL") ?? "https://inference.muna.ai/v1"
     }: MunaConfig) {
         this.accessKey = accessKey;
         this.url = url;
+        this.inferenceUrl = inferenceUrl;
         this.auth = accessKey != null ? `Bearer ${accessKey}` : "";
     }
 
@@ -62,11 +73,12 @@ export class MunaClient {
      */
     public async request<T = any>({
         path,
+        baseUrl = this.url,
         method = "GET",
         headers,
         body
     }: RequestInput): Promise<T> {
-        const response = await fetch(`${this.url}${path}`, {
+        const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`, {
             method,
             headers: this.createHeaders(headers, body),
             body: body ? JSON.stringify(body) : undefined
@@ -82,13 +94,14 @@ export class MunaClient {
      */
     public async * stream<T = any>({
         path,
+        baseUrl = this.url,
         method = "GET",
         headers,
         body
     }: RequestInput): AsyncGenerator<T> {
         let events: Awaited<ReturnType<typeof stream>>;
         try {
-            events = await stream(`${this.url}${path}`, {
+            events = await stream(`${baseUrl.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`, {
                 method,
                 headers: {
                     ...this.createHeaders(headers, body),

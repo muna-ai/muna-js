@@ -103,7 +103,7 @@ class OpenAITest {
     @mocha.test.skip
     async "Should generate an image"() {
         const openai = this.muna.beta.openai;
-        const response = await openai.images.create({
+        const response = await openai.images.generate({
             model: "@black-forest-labs/flux.1-schnell",
             prompt: "A photo of a cat sitting on a windowsill at sunset"
         });

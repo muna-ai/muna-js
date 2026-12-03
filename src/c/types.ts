@@ -17,7 +17,8 @@ declare global {
         setMetadata?(key: string, value: string): void;
         dispose(): void;
         static create(): FXNConfiguration;
-        static getClientId(): string;
+        static getTarget(): string;
+        static getComputeArchitecture(): string | null;
         static getUniqueId(): string;
     }
 

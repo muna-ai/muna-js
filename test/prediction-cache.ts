@@ -7,7 +7,7 @@ import { expect } from "chai"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { LocalPredictionService } from "../src/services/local"
+import { PredictionService } from "../src/services/predictions"
 import {
     createPredictionCacheKey,
     parseJwtExpiration,
@@ -41,7 +41,7 @@ describe("Prediction cache", () => {
         expect(requests).to.equal(1);
     });
 
-    it("keys entries by tag, client ID, and configuration ID", async () => {
+    it("keys entries by tag, target, compute architecture, and configuration ID", async () => {
         const storage = new MemoryStorage();
         const cache = new PredictionCache(storage, () => seconds(100));
         const prediction = createPrediction("token", 100, 300);
@@ -49,7 +49,9 @@ describe("Prediction cache", () => {
         for (const input of [
             CACHE_INPUT,
             { ...CACHE_INPUT, tag: "@muna/other" },
-            { ...CACHE_INPUT, clientId: "wasm" },
+            { ...CACHE_INPUT, target: "wasm32-unknown-emscripten" },
+            { ...CACHE_INPUT, computeArchitecture: "sm_90" },
+            { ...CACHE_INPUT, computeArchitecture: null },
             { ...CACHE_INPUT, configurationId: "device-2" }
         ])
             await cache.get(input, async () => {
@@ -57,7 +59,7 @@ describe("Prediction cache", () => {
                 return prediction;
             });
 
-        expect(requests).to.equal(4);
+        expect(requests).to.equal(6);
     });
 
     it("refreshes at token half-life", async () => {
@@ -152,7 +154,8 @@ describe("Prediction cache", () => {
             token: string;
             acceleration: number;
             static create() { return new Configuration(); }
-            static getClientId() { return CACHE_INPUT.clientId; }
+            static getTarget() { return CACHE_INPUT.target; }
+            static getComputeArchitecture() { return CACHE_INPUT.computeArchitecture; }
             static getUniqueId() { return CACHE_INPUT.configurationId; }
             async addResource() { }
             dispose() { }
@@ -176,7 +179,7 @@ describe("Prediction cache", () => {
                 return freshPrediction;
             }
         };
-        const service = new LocalPredictionService(
+        const service = new PredictionService(
             client as any,
             storage,
             async () => fxnc as any
@@ -196,7 +199,8 @@ describe("Prediction cache", () => {
         // a configuration for the current predictor build.
         expect(requestBody).to.deep.equal({
             tag: CACHE_INPUT.tag,
-            clientId: CACHE_INPUT.clientId,
+            target: CACHE_INPUT.target,
+            computeArchitecture: CACHE_INPUT.computeArchitecture,
             configurationId: CACHE_INPUT.configurationId,
             predictionId: undefined
         });
@@ -322,7 +326,8 @@ class MemoryStorage implements PredictionCacheStorage {
 
 const CACHE_INPUT = {
     tag: "@muna/test",
-    clientId: "node",
+    target: "x86_64-unknown-linux-gnu",
+    computeArchitecture: "sm_100",
     configurationId: "device-1"
 };
 

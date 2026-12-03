@@ -16,6 +16,10 @@ export interface MunaConfig {
      * Muna API URL.
      */
     url?: string;
+    /**
+     * Remote inference URL.
+     */
+    inferenceUrl?: string;
 }
 
 /**

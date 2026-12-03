@@ -1,5 +1,10 @@
 ## 0.0.62
-*INCOMPLETE*
++ Added `muna.beta.openai.images.generate` method to use image generation models with our OpenAI-compatible client.
++ Added `muna.beta.openai.images.edit` method to use image editing models with our OpenAI-compatible client.
++ Added `CreatePredictionInput.computeArchitecture` field for overriding the detected compute architecture (e.g. `sm_100`, `gfx942`, `metal4`).
++ Renamed `CreatePredictionInput.clientId` field to `target`.
++ Removed `muna.beta.openai.images.create` method. Use `muna.beta.openai.images.generate` method instead.
++ Upgraded to Function C 0.0.53.
 
 ## 0.0.61
 + Added `Parameter.contextLength` field for the maximum context length in tokens of a chat message parameter.

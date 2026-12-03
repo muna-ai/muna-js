@@ -6,7 +6,7 @@
 import { getFxncInput } from "../c/loader"
 import type { MunaClient } from "../client"
 import type { Prediction } from "../types"
-import type { CreatePredictionInput, DeletePredictionInput } from "./prediction"
+import type { CreatePredictionInput, DeletePredictionInput } from "./predictions"
 import { WorkerProxy } from "./worker-proxy"
 
 export class LocalWorkerPredictionService {
@@ -21,6 +21,7 @@ export class LocalWorkerPredictionService {
         this.ready = this.proxy.call("init", {
             accessKey: client.accessKey,
             url: client.url,
+            inferenceUrl: client.inferenceUrl,
             fxnc: getFxncInput(),
         });
     }

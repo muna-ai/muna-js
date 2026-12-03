@@ -104,10 +104,6 @@ export interface PredictionRequirements {
      * This is `null` if the predictor requires no GPU.
      */
     gpuCount?: number | null;
-    /**
-     * Required GPU compute architecture (e.g. `sm_100`).
-     */
-    gpuArchitecture?: string | null;
 }
 
 /**

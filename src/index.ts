@@ -14,3 +14,4 @@ export type {
     ChatCompletionToolChoice, CreateEmbeddingResponse, Embedding
 } from "./beta/openai/types"
 export * from "./beta/types"
+export * from "./beta/adapters"

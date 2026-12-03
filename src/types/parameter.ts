@@ -57,7 +57,7 @@ export interface Parameter {
      */
     sampleRate?: number;
     /**
-     * Maximum context length in tokens for chat message parameters.
+     * Maximum token count per embedding text or chat conversation.
      */
     contextLength?: number;
     /**

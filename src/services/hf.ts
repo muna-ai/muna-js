@@ -51,14 +51,12 @@ export function parseHfTag(tag: string): HfTag | null {
 
 /**
  * Load a predictor manifest from Hugging Face.
+ * The manifest is `config.json`, one of the files the Hub counts downloads by.
  */
 export async function loadHfManifest(hfTag: HfTag): Promise<HfManifest> {
-    const filename = "muna.json";
-    const url = hfFileUrl(hfTag, filename);
     const token = getEnv("HF_TOKEN");
-    const response = await fetch(url, {
-        headers: token ? { "Authorization": `Bearer ${token}` } : undefined
-    });
+    const headers = token ? { "Authorization": `Bearer ${token}` } : undefined;
+    const response = await fetch(hfFileUrl(hfTag, HF_MANIFEST), { headers });
     if (!response.ok) {
         const hint = (
             response.status === 401 ? " Set `HF_TOKEN` to access private and gated repositories." :
@@ -66,7 +64,7 @@ export async function loadHfManifest(hfTag: HfTag): Promise<HfManifest> {
             ""
         );
         throw new MunaAPIError(
-            `Failed to download ${filename} from Hugging Face repository ${hfTag.repoId}: ${response.status}.${hint}`,
+            `Failed to download ${HF_MANIFEST} from Hugging Face repository ${hfTag.repoId}: ${response.status}.${hint}`,
             response.status
         );
     }
@@ -88,3 +86,4 @@ function getEnv(name: string): string | undefined {
 }
 
 const HF_TAG_PREFIX = "hf:";
+const HF_MANIFEST = "config.json";

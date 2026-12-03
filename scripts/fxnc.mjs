@@ -9,8 +9,8 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 const { writeFile, mkdir } = fsPromises;
 
-const FXNC_VERSION = "0.0.50";
-const FXNODE_VERSION = "0.0.6";
+const FXNC_VERSION = "0.0.53";
+const FXNODE_VERSION = "0.0.7";
 
 function getLibName() {
   switch (process.platform) {
@@ -55,6 +55,10 @@ const fxnodePath = join(libDir, "Function.node");
 try {
   const fxncResponse = await fetch(fxncUrl);
   const fxnodeResponse = await fetch(fxnodeUrl);
+  if (!fxncResponse.ok)
+    throw new Error(`Function download returned HTTP ${fxncResponse.status}: ${fxncUrl}`);
+  if (!fxnodeResponse.ok)
+    throw new Error(`FXNode download returned HTTP ${fxnodeResponse.status}: ${fxnodeUrl}`);
   await mkdir(libDir, { recursive: true });
   await writeFile(fxncPath, Buffer.from(await fxncResponse.arrayBuffer()));
   await writeFile(fxnodePath, Buffer.from(await fxnodeResponse.arrayBuffer()));

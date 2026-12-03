@@ -7,7 +7,7 @@ import { FXNC } from "./types"
 
 let fxnc: FXNC = undefined;
 let fxncInput: GetFxncInput | undefined;
-const FXNC_VERSION = "0.0.50";
+const FXNC_VERSION = "0.0.53";
 
 export interface GetFxncInput {
     url?: string;

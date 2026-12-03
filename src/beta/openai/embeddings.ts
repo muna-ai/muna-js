@@ -3,177 +3,41 @@
 *   Copyright © 2026 NatML Inc. All Rights Reserved.
 */
 
-import { encode } from "base64-arraybuffer"
-import type { PredictorService, PredictionService } from "../../services"
-import { isTensor } from "../../types"
-import type { Acceleration, Tensor, Value } from "../../types"
-import { getParameter, INTEGER_DTYPES } from "../annotations"
-import type { CreateEmbeddingResponse, Embedding } from "./types"
+import type { PredictionService, PredictorService } from "../../services"
+import type { Acceleration } from "../../types"
+import { OpenAIEmbeddingsAdapter, type EmbeddingInput, type OpenAIEmbeddingsOptions } from "../adapters/embeddings"
+import type { CreateEmbeddingResponse } from "../adapters/types"
 
-export interface EmbeddingCreateParams {
-    /**
-     * Input text to embed, encoded as a string or array of strings.
-     */
-    input: string | string[];
-    /**
-     * Embedding predictor tag.
-     */
+export interface EmbeddingCreateParams extends OpenAIEmbeddingsOptions {
+    input: EmbeddingInput | EmbeddingInput[];
     model: string;
-    /**
-     * The number of dimensions the resulting output embeddings should have.
-     * Only supported in Matryoshka embedding models.
-     */
     dimensions?: number;
-    /**
-     * The format to return the embeddings in.
-     */
-    encoding_format?: "float" | "base64";
-    /**
-     * Prediction acceleration.
-     */
     acceleration?: Acceleration;
 }
 
-type EmbeddingDelegate = (params: Omit<EmbeddingCreateParams, "model">) => Promise<CreateEmbeddingResponse>;
-
 export class EmbeddingService {
 
-    private readonly predictors: PredictorService;
-    private readonly predictions: PredictionService;
-    private readonly cache: Map<string, EmbeddingDelegate>;
+    private readonly adapters = new Map<string, OpenAIEmbeddingsAdapter>();
 
-    public constructor(predictors: PredictorService, predictions: PredictionService) {
-        this.predictors = predictors;
-        this.predictions = predictions;
-        this.cache = new Map<string, EmbeddingDelegate>();
-    }
+    public constructor(
+        private readonly predictors: PredictorService,
+        private readonly predictions: PredictionService
+    ) { }
 
-    public async create({
-        model: tag,
-        input,
-        dimensions,
-        encoding_format = "float",
-        acceleration = "local_auto"
-    }: EmbeddingCreateParams): Promise<CreateEmbeddingResponse> {
-        // Ensure we have a delegate
-        if (!this.cache.has(tag)) {
-            const delegate = await this.createDelegate(tag);
-            this.cache.set(tag, delegate);
+    public async create(params: EmbeddingCreateParams): Promise<CreateEmbeddingResponse> {
+        const { model: tag, acceleration = "local_auto" } = params;
+        let adapter = this.adapters.get(tag);
+        if (!adapter) {
+            const predictor = await this.predictors.retrieve({ tag });
+            if (!predictor)
+                throw new Error(`Predictor ${tag} could not be found`);
+            adapter = OpenAIEmbeddingsAdapter.fromSignature(predictor.signature);
+            if (!adapter)
+                throw new TypeError(`${tag} has an incompatible signature for embeddings`);
+            this.adapters.set(tag, adapter);
         }
-        // Make prediction
-        const delegate = this.cache.get(tag);
-        const response = await delegate({
-            input: typeof input === "string" ? [input] : input,
-            dimensions,
-            encoding_format,
-            acceleration
-        });
-        // Return
-        return response;
-    }
-
-    private async createDelegate(tag: string): Promise<EmbeddingDelegate> {
-        // Retrieve predictor
-        const predictor = await this.predictors.retrieve({ tag });
-        if (!predictor)
-            throw new Error(
-                `${tag} cannot be used with OpenAI embedding API because 
-                the predictor could not be found. Check that your access key 
-                is valid and that you have access to the predictor.`
-            );
-        // Check that there is only one required input parameter
-        const signature = predictor.signature;
-        if (signature.inputs.filter(param => !param.optional).length !== 1)
-            throw new Error(
-                `${tag} cannot be used with OpenAI embedding API because 
-                it has more than one required input parameters.`
-            );
-        // Check that the input parameter is `list[str]`
-        const [, inputParam] = getParameter(signature.inputs, { dtype: "list" });
-        if (!inputParam)
-            throw new Error(
-                `${tag} cannot be used with OpenAI embedding API because 
-                it does not have the required text embedding input parameter.`
-            );
-        // Get the Matryoshka dim parameter (optional)
-        const [, matryoshkaParam] = getParameter(signature.inputs, {
-            dtype: INTEGER_DTYPES,
-            denotation: "openai.embeddings.dims"
-        });
-        // Get the index of the embedding output parameter
-        const [embeddingParamIdx] = getParameter(signature.outputs, {
-            dtype: "float32",
-            denotation: "embedding"
-        });
-        if (embeddingParamIdx == null)
-            throw new Error(
-                `${tag} cannot be used with OpenAI embedding API because 
-                it has no outputs with an \`embedding\` denotation.`
-            );
-        // Get the index of the usage output (optional)
-        const usageParamIdx = signature.outputs.findIndex(param =>
-            param.dtype === "dict" &&
-            param.schema?.title === "Usage"
-        );
-        // Define the delegate
-        const delegate = async ({
-            input,
-            dimensions,
-            encoding_format,
-            acceleration,
-        }: Omit<EmbeddingCreateParams, "model">): Promise<CreateEmbeddingResponse> => {
-            // Build prediction input map
-            const predictionInputs: Record<string, Value> = { [inputParam.name]: input };
-            if (dimensions != null && matryoshkaParam)
-                predictionInputs[matryoshkaParam.name] = dimensions;
-            // Create prediction
-            const prediction = await this.predictions.create({
-                tag,
-                inputs: predictionInputs,
-                acceleration
-            });
-            // Check for error
-            if (prediction.error)
-                throw new Error(prediction.error);
-            // Check returned embedding
-            const embeddingMatrix = prediction.results[embeddingParamIdx];
-            if (!isTensor(embeddingMatrix))
-                throw new Error(`${tag} returned object of type ${typeof embeddingMatrix} instead of an embedding matrix`);
-            if (!(embeddingMatrix.data instanceof Float32Array))
-                throw new Error(
-                    `${tag} returned embedding matrix with invalid data type: 
-                    ${embeddingMatrix.constructor.name.replace("Array", "").toLowerCase()}`
-                );
-            if (embeddingMatrix.shape.length !== 2)
-                throw new Error(`${tag} returned embedding matrix with invalid shape: ${embeddingMatrix.shape}`);
-            // Create embedding response
-            const usage = usageParamIdx >= 0 ?
-                prediction.results[usageParamIdx] as CreateEmbeddingResponse.Usage :
-                { prompt_tokens: 0, total_tokens: 0 } satisfies CreateEmbeddingResponse.Usage;
-            const embeddings = Array
-                .from({ length: embeddingMatrix.shape[0] }, (_, i) => i)
-                .map(idx => this.parseEmbedding(embeddingMatrix, idx, encoding_format));
-            const response = {
-                object: "list",
-                model: tag,
-                data: embeddings,
-                usage
-            } satisfies CreateEmbeddingResponse;
-            // Return
-            return response;
-        };
-        // Return
-        return delegate;
-    }
-
-    private parseEmbedding(matrix: Tensor, index: number, encoding: "float" | "base64"): Embedding {
-        const [_, length] = matrix.shape;
-        const data = matrix.data as Float32Array;
-        const startIdx = index * length;
-        const endIdx = (index + 1) * length;
-        const embedding = encoding === "base64" ?
-            encode(data.slice(startIdx, endIdx).buffer) :
-            Array.from(data.subarray(startIdx, endIdx));
-        return { object: "embedding", embedding, index };
+        const inputs = await adapter.inputs(params);
+        const prediction = await this.predictions.create({ tag, inputs, acceleration });
+        return adapter.adapt(prediction, { encoding_format: params.encoding_format });
     }
 }

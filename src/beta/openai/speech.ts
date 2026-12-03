@@ -3,223 +3,39 @@
 *   Copyright © 2026 NatML Inc. All Rights Reserved.
 */
 
-import { getFxnc } from "../../c"
-import type { PredictorService, PredictionService } from "../../services"
-import { isTensor, type Tensor } from "../../types"
-import type { Acceleration, Value } from "../../types"
-import { getParameter, FLOAT_DTYPES } from "../annotations"
+import type { PredictionService, PredictorService } from "../../services"
+import type { Acceleration } from "../../types"
+import { OpenAISpeechAdapter, type OpenAISpeechOptions, type SpeechInputs } from "../adapters/speech"
 
-export type SpeechResponseFormat = "aac" | "flac" | "mp3" | "opus" | "pcm" | "wav";
-export type SpeechStreamFormat = "audio" | "sse";
-
-export interface SpeechCreateParams {
-    /**
-     * The text to generate audio for.
-     */
-    input: string;
-    /**
-     * Speech generation predictor tag.
-     */
+export type { SpeechResponseFormat, SpeechStreamFormat } from "../adapters/speech"
+export interface SpeechCreateParams extends SpeechInputs, OpenAISpeechOptions {
     model: string;
-    /**
-     * The voice to use when generating the audio.
-     */
-    voice: string;
-    /**
-     * The format to return audio in.
-     */
-    response_format?: SpeechResponseFormat;
-    /**
-     * The speed of the generated audio.
-     * Defaults to 1.0. 
-     */
-    speed?: number;
-    /**
-     * The format to stream the audio in.
-     */
-    stream_format?: SpeechStreamFormat;
-    /**
-     * Prediction acceleration.
-     */
     acceleration?: Acceleration;
 }
 
-type SpeechDelegate = (params: Omit<SpeechCreateParams, "model">) => Promise<Response>;
-
 export class SpeechService {
 
-    private readonly predictors: PredictorService;
-    private readonly predictions: PredictionService;
-    private readonly cache: Map<string, SpeechDelegate>;
+    private readonly adapters = new Map<string, OpenAISpeechAdapter>();
 
-    public constructor(predictors: PredictorService, predictions: PredictionService) {
-        this.predictors = predictors;
-        this.predictions = predictions;
-        this.cache = new Map<string, SpeechDelegate>();
-    }
+    public constructor(
+        private readonly predictors: PredictorService,
+        private readonly predictions: PredictionService
+    ) { }
 
-    public async create({
-        model: tag,
-        input,
-        voice,
-        response_format = "mp3",
-        speed = 1.0,
-        stream_format = "audio",
-        acceleration = "local_auto"
-    }: SpeechCreateParams): Promise<Response> {
-        // Ensure we have a delegate
-        if (!this.cache.has(tag)) {
-            const delegate = await this.createDelegate(tag);
-            this.cache.set(tag, delegate);
+    public async create(params: SpeechCreateParams): Promise<Response> {
+        const { model: tag, acceleration = "local_auto" } = params;
+        let adapter = this.adapters.get(tag);
+        if (!adapter) {
+            const predictor = await this.predictors.retrieve({ tag });
+            if (!predictor)
+                throw new Error(`Predictor ${tag} could not be found`);
+            adapter = OpenAISpeechAdapter.fromSignature(predictor.signature);
+            if (!adapter)
+                throw new TypeError(`${tag} has an incompatible signature for speech generation`);
+            this.adapters.set(tag, adapter);
         }
-        // Make prediction
-        const delegate = this.cache.get(tag);
-        const response = await delegate({
-            input,
-            voice,
-            response_format,
-            speed,
-            stream_format,
-            acceleration
-        });
-        // Return
-        return response;
+        const inputs = adapter.inputs(params);
+        const prediction = await this.predictions.create({ tag, inputs, acceleration });
+        return adapter.adapt(prediction, params);
     }
-
-    private async createDelegate(tag: string): Promise<SpeechDelegate> {
-        // Retrieve predictor
-        const predictor = await this.predictors.retrieve({ tag });
-        if (!predictor)
-            throw new Error(
-                `${tag} cannot be used with OpenAI speech API because 
-                the predictor could not be found. Check that your access key 
-                is valid and that you have access to the predictor.`
-            );
-        // Get required inputs
-        const signature = predictor.signature;
-        const requiredInputParams = signature.inputs.filter(param => !param.optional);
-        if (requiredInputParams.length !== 2)
-            throw new Error(
-                `${tag} cannot be used with OpenAI speech API because 
-                it does not have exactly two required input parameters.`
-            );
-        // Get the text input parameter
-        const [, inputParam] = getParameter(requiredInputParams, { dtype: "string" });
-        if (!inputParam)
-            throw new Error(
-                `${tag} cannot be used with OpenAI speech API because 
-                it does not have the required speech input parameter.`
-            );
-        // Get the voice input parameter
-        const [, voiceParam] = getParameter(requiredInputParams, {
-            dtype: "string",
-            denotation: "openai.audio.speech.voice"
-        });
-        if (!voiceParam)
-            throw new Error(
-                `${tag} cannot be used with OpenAI speech API because 
-                it does not have the required speech voice parameter.`
-            );
-        // Get the speed input parameter (optional)
-        const [, speedParam] = getParameter(signature.inputs, {
-            dtype: FLOAT_DTYPES,
-            denotation: "openai.audio.speech.speed"
-        });
-        // Get the index of the audio output parameter
-        const [audioParamIdx, audioParam] = getParameter(signature.outputs, {
-            dtype: "float32",
-            denotation: "audio"
-        });
-        if (audioParamIdx == null)
-            throw new Error(
-                `${tag} cannot be used with OpenAI speech API because 
-                it has no outputs with an \`audio\` denotation.`
-            );
-        // Define the delegate
-        const delegate = async ({
-            input,
-            voice,
-            speed,
-            acceleration,
-            response_format,
-            stream_format
-        }: Omit<SpeechCreateParams, "model">): Promise<Response> => {
-            // Check stream format
-            if (stream_format !== "audio")
-                throw new Error(
-                    `Cannot create speech with stream format \`${stream_format}\` 
-                    because only \`audio\` is currently supported.`
-                );
-            // Build prediction input map
-            const predictionInputs: Record<string, Value> = {
-                [inputParam.name]: input,
-                [voiceParam.name]: voice
-            };
-            if (speed != null && speedParam)
-                predictionInputs[speedParam.name] = speed;
-            // Create prediction
-            const prediction = await this.predictions.create({
-                tag,
-                inputs: predictionInputs,
-                acceleration
-            });
-            // Check for error
-            if (prediction.error)
-                throw new Error(prediction.error);
-            // Check returned audio
-            const audio = prediction.results[audioParamIdx];
-            if (!isTensor(audio))
-                throw new Error(`${tag} returned object of type ${typeof audio} instead of an audio tensor`);
-            if (!(audio.data instanceof Float32Array))
-                throw new Error(
-                    `${tag} returned audio tensor with invalid data type: 
-                    ${audio.constructor.name.replace("Array", "").toLowerCase()}`
-                );
-            if (![1, 2].includes(audio.shape.length))
-                throw new Error(`${tag} returned audio tensor with invalid shape: ${audio.shape}`);
-            // Create response
-            const { content, contentType } = await createResponseData({
-                audio,
-                sampleRate: audioParam.sampleRate,
-                responseFormat: response_format
-            });
-            const response = new Response(content, {
-                status: 200,
-                statusText: "OK",
-                headers: {
-                    "Content-Type": contentType,
-                    "Content-Length": `${content.byteLength}`
-                }
-            });
-            // Return
-            return response;
-        };
-        // Return
-        return delegate;
-    }
-}
-
-async function createResponseData({
-    audio,
-    sampleRate,
-    responseFormat
-}: { audio: Tensor, sampleRate: number, responseFormat: SpeechResponseFormat }) {
-    const channels = audio.shape.length == 2 ? audio.shape[1] : 1;
-    if (responseFormat === "pcm") {
-        const contentType = [
-            `audio/pcm`,
-            `rate=${sampleRate}`,
-            `channels=${channels}`,
-            `encoding=float`,
-            `bits=32`
-        ].join(";");
-        const content = audio.data.buffer as ArrayBuffer;
-        return { content, contentType };
-    }
-    const { FXNValue } = await getFxnc();
-    const audioValue = FXNValue.createArray(audio.data, audio.shape, 0);
-    const contentType = `audio/${responseFormat};rate=${sampleRate}`;
-    const content = audioValue.serialize(contentType);
-    audioValue.dispose();
-    return { content, contentType };
 }

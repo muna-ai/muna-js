@@ -3,207 +3,98 @@
 *   Copyright © 2026 NatML Inc. All Rights Reserved.
 */
 
-import { encode } from "base64-arraybuffer"
-import { getFxnc } from "../../c"
-import type { PredictorService, PredictionService } from "../../services"
-import type { Acceleration, Image, Value } from "../../types"
-import type { ImageResponse } from "./types"
-import { getParameter, INTEGER_DTYPES } from "../annotations"
+import type { PredictionService, PredictorService } from "../../services"
+import type { Acceleration } from "../../types"
+import { OpenAIDepthAdapter } from "../adapters/depth"
+import { OpenAIImageEditAdapter, type ImageInput } from "../adapters/edits"
+import { OpenAIImageGenerationAdapter, parseImageSize, type ImageSize } from "../adapters/images"
+import { OpenAIModel3DAdapter } from "../adapters/model3d"
+import type { ImageResponse } from "../adapters/types"
 
-export type ImageSize =
-    | "auto"
-    | "1024x1024"
-    | "1536x1024"
-    | "1024x1536"
-    | "256x256"
-    | "512x512"
-    | "1792x1024"
-    | "1024x1792";
+export type { ImageSize } from "../adapters/images"
 
 export interface ImageCreateParams {
-    /**
-     * Text description of the desired image.
-     */
-    prompt: string;
-    /**
-     * Image generation model tag.
-     */
     model: string;
-    /**
-     * Set transparency for the background of the generated image(s).
-     */
+    prompt: string;
     background?: "auto" | "transparent" | "opaque";
-    /**
-     * Number of images to generate.
-     */
     n?: number;
-    /**
-     * The format in which the generated images are returned.
-     */
     output_format?: "png" | "jpeg" | "webp" | "raw";
-    /**
-     * The compression level for the generated images in range `[0, 100]`.
-     */
     output_compression?: number;
-    /**
-     * The size of the generated images.
-     */
     size?: ImageSize;
-    /**
-     * Prediction acceleration.
-     */
     acceleration?: Acceleration;
 }
 
-type ImageDelegate = (params: Omit<ImageCreateParams, "model">) => Promise<ImageResponse>;
+export interface ImageEditParams extends Omit<ImageCreateParams, "prompt" | "output_format"> {
+    image: ImageInput[];
+    prompt?: string;
+    output_format?: "png" | "jpeg" | "webp" | "raw" | "npy" | "npz" | "ply";
+}
 
 export class ImageService {
 
-    private readonly predictors: PredictorService;
-    private readonly predictions: PredictionService;
-    private readonly cache: Map<string, ImageDelegate>;
+    private readonly generation = new Map<string, OpenAIImageGenerationAdapter>();
+    private readonly editing = new Map<string, {
+        images: OpenAIImageEditAdapter | null;
+        depth: OpenAIDepthAdapter | null;
+        model3d: OpenAIModel3DAdapter | null;
+    }>();
 
-    public constructor(predictors: PredictorService, predictions: PredictionService) {
-        this.predictors = predictors;
-        this.predictions = predictions;
-        this.cache = new Map<string, ImageDelegate>();
-    }
+    public constructor(
+        private readonly predictors: PredictorService,
+        private readonly predictions: PredictionService
+    ) { }
 
-    /**
-     * Create an image given a prompt.
-     */
-    public async create({
-        model: tag,
-        prompt,
-        background,
-        n,
-        output_format = "png",
-        output_compression,
-        size,
-        acceleration = "local_auto"
-    }: ImageCreateParams): Promise<ImageResponse> {
-        if (!this.cache.has(tag)) {
-            const delegate = await this.createDelegate(tag);
-            this.cache.set(tag, delegate);
+    public async generate(params: ImageCreateParams): Promise<ImageResponse> {
+        const { model: tag, acceleration = "local_auto" } = params;
+        let adapter = this.generation.get(tag);
+        if (!adapter) {
+            const predictor = await this.predictors.retrieve({ tag });
+            if (!predictor)
+                throw new Error(`Predictor ${tag} could not be found`);
+            adapter = OpenAIImageGenerationAdapter.fromSignature(predictor.signature);
+            if (!adapter)
+                throw new TypeError(`${tag} has an incompatible signature for image generation`);
+            this.generation.set(tag, adapter);
         }
-        const delegate = this.cache.get(tag);
-        const result = await delegate({
-            prompt,
-            background,
-            n,
-            output_format,
-            output_compression,
-            size,
-            acceleration
+        const [width, height] = parseImageSize(params.size);
+        const inputs = adapter.inputs({ ...params, width, height });
+        const prediction = await this.predictions.create({ tag, inputs, acceleration });
+        return adapter.adapt(prediction, {
+            format: params.output_format,
+            compression: params.output_compression
         });
-        return result;
     }
 
-    private async createDelegate(tag: string): Promise<ImageDelegate> {
-        const predictor = await this.predictors.retrieve({ tag });
-        if (!predictor)
-            throw new Error(
-                `${tag} cannot be used with OpenAI image API because ` +
-                `the predictor could not be found. Check that your access key ` +
-                `is valid and that you have access to the predictor.`
-            );
-        const signature = predictor.signature;
-        const requiredInputs = signature.inputs.filter(param => !param.optional);
-        if (requiredInputs.length !== 1)
-            throw new Error(
-                `${tag} cannot be used with OpenAI image API because ` +
-                `it has more than one required input parameter.`
-            );
-        const [, promptParam] = getParameter(requiredInputs, { dtype: "string" });
-        if (!promptParam)
-            throw new Error(
-                `${tag} cannot be used with OpenAI image API because ` +
-                `it does not have a valid text prompt input parameter.`
-            );
-        const [, widthParam] = getParameter(signature.inputs, {
-            dtype: INTEGER_DTYPES,
-            denotation: "openai.images.width"
+    public async edit(params: ImageEditParams): Promise<ImageResponse> {
+        const { model: tag, acceleration = "local_auto" } = params;
+        let adapters = this.editing.get(tag);
+        if (!adapters) {
+            const predictor = await this.predictors.retrieve({ tag });
+            if (!predictor)
+                throw new Error(`Predictor ${tag} could not be found`);
+            const images = OpenAIImageEditAdapter.fromSignature(predictor.signature);
+            const depth = OpenAIDepthAdapter.fromSignature(predictor.signature);
+            const model3d = OpenAIModel3DAdapter.fromSignature(predictor.signature);
+            if (!images && !depth && !model3d)
+                throw new TypeError(`${tag} has an incompatible signature for image editing`);
+            adapters = { images, depth, model3d };
+            this.editing.set(tag, adapters);
+        }
+        const format = params.output_format ?? (adapters.images ? "png" : adapters.depth ? "npz" : "ply");
+        const adapter = format === "npy" || format === "npz" ? adapters.depth
+            : format === "ply" ? adapters.model3d : adapters.images;
+        if (!adapter)
+            throw new TypeError(`Predictor is incompatible with output_format=${format}`);
+        const [width, height] = parseImageSize(params.size);
+        const inputs = await adapter.inputs({ ...params, images: params.image, width, height });
+        const prediction = await this.predictions.create({ tag, inputs, acceleration });
+        if (adapter.kind === "openai.images.edit.depth")
+            return adapter.adapt(prediction, { format: format as "npy" | "npz" });
+        if (adapter.kind === "openai.images.edit.model3d")
+            return adapter.adapt(prediction, { format: "ply" });
+        return adapter.adapt(prediction, {
+            format: format as ImageCreateParams["output_format"],
+            compression: params.output_compression
         });
-        const [, heightParam] = getParameter(signature.inputs, {
-            dtype: INTEGER_DTYPES,
-            denotation: "openai.images.height"
-        });
-        const [, countParam] = getParameter(signature.inputs, {
-            dtype: INTEGER_DTYPES,
-            denotation: "openai.images.count"
-        });
-        const [imageParamIdx] = getParameter(signature.outputs, { dtype: "image_list" });
-        if (imageParamIdx == null)
-            throw new Error(
-                `${tag} cannot be used with OpenAI image API because ` +
-                `it has no image outputs.`
-            );
-        const delegate = async ({
-            prompt,
-            n,
-            output_format,
-            output_compression,
-            size,
-            acceleration
-        }: Omit<ImageCreateParams, "model">): Promise<ImageResponse> => {
-            const [requestedWidth, requestedHeight] = parseImageSize(size);
-            const predictionInputs: Record<string, Value> = {
-                [promptParam.name]: prompt
-            };
-            if (n != null && countParam)
-                predictionInputs[countParam.name] = n;
-            if (requestedWidth != null && widthParam)
-                predictionInputs[widthParam.name] = requestedWidth;
-            if (requestedHeight != null && heightParam)
-                predictionInputs[heightParam.name] = requestedHeight;
-            const prediction = await this.predictions.create({
-                tag,
-                inputs: predictionInputs,
-                acceleration
-            });
-            if (prediction.error)
-                throw new Error(prediction.error);
-            const images = prediction.results[imageParamIdx] as Image[];
-            if (!Array.isArray(images))
-                throw new Error(`${tag} returned object of type ${typeof images} instead of an image list`);
-            const data = await Promise.all(images.map(image => createImageData(
-                image,
-                output_format,
-                output_compression
-            )));
-            const result: ImageResponse = {
-                data,
-                background: "opaque",
-                created: Math.floor(Date.now() / 1000)
-            };
-            return result;
-        };
-        return delegate;
     }
-}
-
-async function createImageData(
-    image: Image,
-    outputFormat: "png" | "jpeg" | "webp" | "raw",
-    outputCompression?: number
-): Promise<ImageResponse.ImageData> {
-    if (outputFormat === "raw")
-        return { image };
-    if (outputFormat === "webp")
-        throw new Error("webp output format is not yet supported");
-    const { FXNValue } = await getFxnc();
-    let mime = `image/${outputFormat}`;
-    if (outputCompression != null)
-        mime += `;quality=${outputCompression}`;
-    const imageValue = FXNValue.createImage(image, 0);
-    const buffer = imageValue.serialize(mime);
-    imageValue.dispose();
-    return { b64_json: encode(buffer) };
-}
-
-function parseImageSize(size?: ImageSize): [number | null, number | null] {
-    if (!size || size === "auto")
-        return [null, null];
-    const [w, h] = size.split("x", 2);
-    return [parseInt(w), parseInt(h)];
 }

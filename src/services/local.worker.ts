@@ -5,19 +5,19 @@
 
 import { getFxnc } from "../c"
 import { MunaClient } from "../client"
-import { LocalPredictionService } from "./local"
+import { PredictionService } from "./predictions"
 import { createBrowserPredictionCacheStorage } from "./prediction-cache-browser"
 
-let service: LocalPredictionService | null = null;
+let service: PredictionService | null = null;
 
 self.onmessage = async (e: MessageEvent) => {
     const { id, method, args } = e.data;
     try {
         if (method === "init") {
-            const { accessKey, url, fxnc: fxncInput } = args[0];
+            const { accessKey, url, inferenceUrl, fxnc: fxncInput } = args[0];
             await getFxnc(fxncInput);
-            const client = new MunaClient({ accessKey, url });
-            service = new LocalPredictionService(
+            const client = new MunaClient({ accessKey, url, inferenceUrl });
+            service = new PredictionService(
                 client,
                 createBrowserPredictionCacheStorage()
             );
