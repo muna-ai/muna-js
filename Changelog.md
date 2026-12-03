@@ -1,3 +1,6 @@
+## 0.0.63
+*INCOMPLETE*
+
 ## 0.0.62
 + Added `muna.beta.openai.images.generate` method to use image generation models with our OpenAI-compatible client.
 + Added `muna.beta.openai.images.edit` method to use image editing models with our OpenAI-compatible client.
