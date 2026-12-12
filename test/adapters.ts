@@ -40,7 +40,7 @@ const fixtures: [{ name: string; fromSignature(signature: Signature): unknown },
     [OpenAIImageEditAdapter, { inputs: [prompt, images], outputs: [imageOutput] }],
     [OpenAIDepthAdapter, { inputs: [prompt, images], outputs: [{ name: "depth", dtype: "array_list", denotation: "depth_map" }] }],
     [OpenAIModel3DAdapter, { inputs: [prompt, images], outputs: [{ name: "asset", dtype: "binary", denotation: "3d" }] }],
-    [OpenAISpeechAdapter, { inputs: [voice, text], outputs: [audio] }],
+    [OpenAISpeechAdapter, { inputs: [voice, { ...text, denotation: "openai.audio.speech.input" }], outputs: [audio] }],
     [OpenAITranscriptionsAdapter, { inputs: [audio], outputs: [text] }],
     [TypeSafeSystemOneAdapter, { inputs: [
         { name: "state", dtype: "list", denotation: "typesafe.systemone.state" },
@@ -76,7 +76,7 @@ describe("Adapter discovery", () => {
             try {
                 const signature = structuredClone(source) as Signature;
                 expect(Adapter.fromSignature(signature)).not.to.be.null;
-                expect(Adapter.fromSignature({ ...signature, inputs: [...signature.inputs, { name: "unsupported", dtype: "string" }] })).to.be.null;
+                expect(Adapter.fromSignature({ ...signature, inputs: [...signature.inputs, { name: "unsupported", dtype: "binary" }] })).to.be.null;
                 expect(Adapter.fromSignature({ ...signature, inputs: [...signature.inputs, signature.inputs[0]] })).to.be.null;
                 expect(Adapter.fromSignature({ inputs: [], outputs: [] })).to.be.null;
             } finally { (native as any).getFxnc = original; }
@@ -203,6 +203,39 @@ describe("Image, audio and decision adapters", () => {
         const response = adapter.adapt(prediction([asset]));
         expect(Buffer.from(response.data[0].b64_json, "base64")).to.deep.equal(asset);
         expect(() => adapter.adapt(prediction([new TextEncoder().encode("glTF")]))).to.throw("does not convert");
+    });
+
+    it("discovers explicitly annotated fixed-voice speech with optional delivery instructions", () => {
+        const prompt: Parameter = { ...text, denotation: "openai.audio.speech.input" };
+        const instructions: Parameter = { name: "delivery", dtype: "string", optional: true, denotation: "openai.audio.speech.instructions" };
+        const signature: Signature = { inputs: [prompt, instructions,
+            { name: "max_new_tokens", dtype: "int32", optional: true, min: 1, max: 2047 }], outputs: [audio] };
+        const adapter = OpenAISpeechAdapter.fromSignature(signature);
+        expect(adapter).not.to.be.null;
+        expect(adapter.voice).to.be.null;
+        expect(adapter.inputs({ input: "Hello" })).to.deep.equal({ text: "Hello" });
+        expect(adapter.inputs({ input: "Hello", voice: "alloy", instructions: "Speak calmly" }))
+            .to.deep.equal({ text: "Hello", delivery: "Speak calmly" });
+        expect(OpenAISpeechAdapter.fromSignature({ inputs: [text, voice], outputs: [audio] })).to.be.null;
+        for (const role of ["voice", "speed", "instructions"]) {
+            const parameter: Parameter = { name: role, dtype: role === "speed" ? "float32" : "string",
+                optional: true, denotation: `openai.audio.speech.${role}` };
+            expect(OpenAISpeechAdapter.fromSignature({ inputs: [prompt, parameter, { ...parameter, name: "duplicate" }], outputs: [audio] })).to.be.null;
+            expect(OpenAISpeechAdapter.fromSignature({ inputs: [prompt, { ...parameter, dtype: "bool" }], outputs: [audio] })).to.be.null;
+        }
+    });
+
+    it("requires mandatory speech roles and preserves optional defaults", () => {
+        const prompt: Parameter = { ...text, denotation: "openai.audio.speech.input" };
+        const instructions: Parameter = { name: "delivery", dtype: "string", denotation: "openai.audio.speech.instructions" };
+        const adapter = OpenAISpeechAdapter.fromSignature({ inputs: [prompt, instructions], outputs: [audio] });
+        expect(() => adapter.inputs({ input: "Hello" })).to.throw("requires instructions");
+        expect(adapter.inputs({ input: "Hello", instructions: "" })).to.deep.equal({ text: "Hello", delivery: "" });
+        const withVoice = OpenAISpeechAdapter.fromSignature(fixtures[7][1] as Signature);
+        expect(() => withVoice.inputs({ input: "Hello" })).to.throw("requires a voice");
+        expect(() => withVoice.inputs({ input: "Hello", voice: "a", instructions: "Whisper" })).to.throw("does not support instructions");
+        const optional = OpenAISpeechAdapter.fromSignature({ inputs: [prompt, { ...voice, optional: true }], outputs: [audio] });
+        expect(optional.inputs({ input: "Hello" })).to.deep.equal({ text: "Hello" });
     });
 
     it("keeps speech text distinct from voice and serializes only PCM view bytes", async () => {

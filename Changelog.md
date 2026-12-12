@@ -1,5 +1,5 @@
 ## 0.0.63
-*INCOMPLETE*
++ Minor updates.
 
 ## 0.0.62
 + Added `muna.beta.openai.images.generate` method to use image generation models with our OpenAI-compatible client.

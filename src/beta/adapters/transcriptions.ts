@@ -7,14 +7,16 @@ import { getFxnc } from "../../c"
 import { isTensor } from "../../types"
 import type { Parameter, Prediction, Signature, Tensor, Value } from "../../types"
 import { isAudio, type Audio } from "../types"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
 import type { Transcription } from "./types"
-import { FLOAT_DTYPES, getParameter, result, validateInputs } from "./_utils"
+import { FLOAT_DTYPES, getParameter, result } from "./_utils"
 
 export interface TranscriptionInputs {
     file: Blob | ArrayBuffer | Uint8Array | Audio;
     language?: string;
     prompt?: string;
     temperature?: number;
+    extra?: Extra | null;
 }
 
 export interface OpenAITranscriptionsOptions {
@@ -34,7 +36,8 @@ export class OpenAITranscriptionsAdapter {
         public readonly usage: number | null,
         public readonly language: Parameter | null,
         public readonly prompt: Parameter | null,
-        public readonly temperature: Parameter | null
+        public readonly temperature: Parameter | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAITranscriptionsAdapter | null {
@@ -57,23 +60,33 @@ export class OpenAITranscriptionsAdapter {
             dtype: FLOAT_DTYPES,
             denotation: "openai.chat.completions.temperature"
         });
-        if (!validateInputs(signature, [audio, language, prompt, temperature]))
+        const additionalParameters = extraParameters(
+            signature,
+            {
+                "audio": audio,
+                "openai.audio.transcriptions.language": language,
+                "openai.audio.transcriptions.prompt": prompt,
+                "openai.chat.completions.temperature": temperature
+            },
+            ["file", "language", "prompt", "temperature"]
+        );
+        if (!additionalParameters)
             return null;
         const [output] = getParameter(signature.outputs, { dtype: ["string", "list"] });
         if (output == null)
             return null;
         const usages = signature.outputs.filter(p => p.dtype === "dict" && p.schema?.title === "Usage");
         const usage = usages.length === 1 ? signature.outputs.indexOf(usages[0]) : null;
-        return new OpenAITranscriptionsAdapter(audio, output, usage, language, prompt, temperature);
+        return new OpenAITranscriptionsAdapter(audio, output, usage, language, prompt, temperature, additionalParameters);
     }
 
-    public async inputs({ file, language, prompt, temperature = 0 }: TranscriptionInputs): Promise<Record<string, Value>> {
+    public async inputs({ file, language, prompt, temperature = 0, extra }: TranscriptionInputs): Promise<Record<string, Value>> {
         const samples = await readAudioSamples(file, this.audio.sampleRate);
         const inputs: Record<string, Value> = { [this.audio.name]: this.audio.dtype === "array_list" ? [samples] : samples };
         if (this.language && language != null) inputs[this.language.name] = language;
         if (this.prompt && prompt != null) inputs[this.prompt.name] = prompt;
         if (this.temperature) inputs[this.temperature.name] = temperature;
-        return inputs;
+        return bindExtraInputs(inputs, extra, this.additionalParameters);
     }
 
     public duration(inputs: Record<string, Value>): number {
@@ -104,10 +117,13 @@ export class OpenAITranscriptionsAdapter {
 }
 
 function validUsage(value: unknown): value is Transcription.Usage {
-    if (!value || typeof value !== "object") return false;
+    if (!value || typeof value !== "object")
+        return false;
     const usage = value as Transcription.Usage;
-    if (usage.type === "duration") return Number.isFinite(usage.seconds) && usage.seconds >= 0;
-    if (usage.type !== "tokens") return false;
+    if (usage.type === "duration")
+        return Number.isFinite(usage.seconds) && usage.seconds >= 0;
+    if (usage.type !== "tokens")
+        return false;
     return [usage.input_tokens, usage.output_tokens, usage.total_tokens,
         usage.input_token_details?.text_tokens, usage.input_token_details?.audio_tokens]
         .every(n => Number.isInteger(n) && n >= 0);
@@ -115,21 +131,28 @@ function validUsage(value: unknown): value is Transcription.Usage {
 
 async function readAudioSamples(file: TranscriptionInputs["file"], sampleRate: number): Promise<Tensor> {
     if (isAudio(file)) {
-        if (file.sampleRate !== sampleRate) throw new TypeError(`Expected audio at ${sampleRate}Hz`);
+        if (file.sampleRate !== sampleRate)
+            throw new TypeError(`Expected audio at ${sampleRate}Hz`);
         const frames = file.samples.length / file.channelCount;
-        if (!Number.isInteger(frames) || frames <= 0) throw new TypeError("Invalid audio sample count");
+        if (!Number.isInteger(frames) || frames <= 0)
+            throw new TypeError("Invalid audio sample count");
         return { data: file.samples, shape: file.channelCount === 1 ? [frames] : [frames, file.channelCount] };
     }
     const buffer = file instanceof ArrayBuffer ? file : file instanceof Uint8Array
         ? Uint8Array.from(file).buffer : file instanceof Blob ? await file.arrayBuffer() : null;
-    if (!buffer) throw new TypeError("Expected encoded audio or an Audio buffer");
+    if (!buffer)
+        throw new TypeError("Expected encoded audio or an Audio buffer");
     const { FXNValue } = await getFxnc();
     const value = FXNValue.createFromBuffer(buffer, `audio/*;rate=${sampleRate}`);
     try {
         const samples = value.toObject();
-        if (!isTensor(samples) || !(samples.data instanceof Float32Array) || ![1, 2].includes(samples.shape.length) ||
+        if (
+            !isTensor(samples) ||
+            !(samples.data instanceof Float32Array) ||
+            ![1, 2].includes(samples.shape.length) ||
             samples.shape.some(n => !Number.isSafeInteger(n) || n <= 0) ||
-            samples.shape.reduce((a, b) => a * b, 1) !== samples.data.length)
+            samples.shape.reduce((a, b) => a * b, 1) !== samples.data.length
+        )
             throw new TypeError("Failed to decode audio into PCM samples");
         return samples;
     } finally { value.dispose(); }

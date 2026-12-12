@@ -5,7 +5,8 @@
 
 import { z } from "zod"
 import type { Parameter, Prediction, Signature, Value } from "../../types"
-import { getParameter, result, validateInputs } from "./_utils"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
+import { getParameter, result } from "./_utils"
 
 export type DecisionContent = string | Record<string, unknown> | unknown[];
 export type Question =
@@ -22,6 +23,12 @@ export interface SystemOneResponse {
     usage: { input_tokens?: number | null; output_tokens?: number | null };
 }
 
+export interface SystemOneInputs {
+    state: DecisionContent;
+    questions: Record<string, Question>;
+    extra?: Extra | null;
+}
+
 export class TypeSafeSystemOneAdapter {
 
     public readonly kind = "typesafe.system_one";
@@ -29,7 +36,8 @@ export class TypeSafeSystemOneAdapter {
     private constructor(
         public readonly state: Parameter,
         public readonly questions: Parameter,
-        public readonly output: number
+        public readonly output: number,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): TypeSafeSystemOneAdapter | null {
@@ -45,19 +53,42 @@ export class TypeSafeSystemOneAdapter {
             dtype: "dict",
             denotation: "typesafe.systemone.questions"
         });
-        if (!questions || !validateInputs(signature, [state, questions]))
+        const additionalParameters = extraParameters(
+            signature,
+            {
+                "typesafe.systemone.state": state,
+                "typesafe.systemone.questions": questions
+            },
+            ["state", "questions"]
+        );
+        if (!questions || !additionalParameters)
             return null;
-        const outputs = signature.outputs.map((p, i) => ({ p, i }))
+        const outputs = signature.outputs
+            .map((p, i) => ({ p, i }))
             .filter(({ p }) => p.dtype === "dict" && p.schema?.title === "SystemOneResponse");
-        if (outputs.length !== 1) return null;
-        return new TypeSafeSystemOneAdapter(state, questions, outputs[0].i);
+        if (outputs.length !== 1)
+            return null;
+        return new TypeSafeSystemOneAdapter(
+            state,
+            questions,
+            outputs[0].i,
+            additionalParameters
+        );
     }
 
-    public inputs({ state, questions }: { state: DecisionContent; questions: Record<string, Question> }): Record<string, Value> {
+    public inputs({
+        state,
+        questions,
+        extra
+    }: SystemOneInputs): Record<string, Value> {
         const content = contentSchema.safeParse(state);
         const parsed = questionsSchema.safeParse(questions);
-        if (!content.success || !parsed.success) throw new TypeError("Invalid decision state or questions");
-        return { [this.state.name]: Array.isArray(content.data) ? content.data : [content.data], [this.questions.name]: parsed.data };
+        if (!content.success || !parsed.success)
+            throw new TypeError("Invalid decision state or questions");
+        return bindExtraInputs({
+            [this.state.name]: Array.isArray(content.data) ? content.data : [content.data],
+            [this.questions.name]: parsed.data
+        }, extra, this.additionalParameters);
     }
 
     public adapt(prediction: Prediction): SystemOneResponse {

@@ -9,7 +9,7 @@ import { isImage, isTensor } from "../../types"
 import type { Image, Parameter, Prediction, Signature, Value } from "../../types"
 import { getParameter, INTEGER_DTYPES } from "../annotations"
 import { predictionErrorToError } from "../errors"
-import { validateInputs } from "./_utils"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
 import type {
     ChatCompletionContentPartImage, ChatCompletionContentPartText,
     CreateEmbeddingResponse, Embedding
@@ -24,6 +24,12 @@ export interface OpenAIEmbeddingsOptions {
     encoding_format?: "float" | "base64";
 }
 
+export interface EmbeddingInputs {
+    input: EmbeddingInput | EmbeddingInput[];
+    dimensions?: number;
+    extra?: Extra | null;
+}
+
 export class OpenAIEmbeddingsAdapter {
 
     public readonly kind = "openai.embeddings.create";
@@ -33,7 +39,8 @@ export class OpenAIEmbeddingsAdapter {
         public readonly images: Parameter | null,
         public readonly output: number,
         public readonly dimensions: Parameter | null,
-        public readonly usage: number | null
+        public readonly usage: number | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAIEmbeddingsAdapter | null {
@@ -52,9 +59,18 @@ export class OpenAIEmbeddingsAdapter {
             dtype: INTEGER_DTYPES,
             denotation: "openai.embeddings.dims"
         });
+        const additionalParameters = extraParameters(
+            signature,
+            {
+                "openai.embeddings.texts": input,
+                "openai.embeddings.images": images,
+                "openai.embeddings.dims": dimensions
+            },
+            ["input", "dimensions", "encoding_format"]
+        );
         if (
             (!input && !images) ||
-            !validateInputs(signature, [input, images, dimensions])
+            !additionalParameters
         )
             return null;
         // Embedding output.
@@ -71,14 +87,16 @@ export class OpenAIEmbeddingsAdapter {
             images,
             output,
             dimensions,
-            usages.length === 1 ? outputs.indexOf(usages[0]) : null
+            usages.length === 1 ? outputs.indexOf(usages[0]) : null,
+            additionalParameters
         );
     }
 
-    public async inputs({ input, dimensions }: {
-        input: EmbeddingInput | EmbeddingInput[];
-        dimensions?: number;
-    }): Promise<Record<string, Value>> {
+    public async inputs({
+        input,
+        dimensions,
+        extra
+    }: EmbeddingInputs): Promise<Record<string, Value>> {
         const items = Array.isArray(input) ? input : [input];
         if (items.length === 0)
             throw new TypeError("input must contain at least one item");
@@ -114,7 +132,7 @@ export class OpenAIEmbeddingsAdapter {
             inputs[this.images.name] = images;
         if (this.dimensions && dimensions != null)
             inputs[this.dimensions.name] = dimensions;
-        return inputs;
+        return bindExtraInputs(inputs, extra, this.additionalParameters);
     }
 
     public adapt(

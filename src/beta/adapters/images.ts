@@ -7,8 +7,9 @@ import { encode } from "base64-arraybuffer"
 import { getFxnc } from "../../c"
 import { isImage } from "../../types"
 import type { Image, Parameter, Prediction, Signature, Value } from "../../types"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
 import type { ImageResponse } from "./types"
-import { created, getParameter, INTEGER_DTYPES, result, validateInputs } from "./_utils"
+import { created, getParameter, INTEGER_DTYPES, result } from "./_utils"
 
 export type ImageSize = "auto" | `${number}x${number}`;
 
@@ -22,6 +23,7 @@ export interface ImageGenerationInputs {
     n?: number;
     width?: number;
     height?: number;
+    extra?: Extra | null;
 }
 
 export class OpenAIImageGenerationAdapter {
@@ -33,7 +35,8 @@ export class OpenAIImageGenerationAdapter {
         public readonly output: number,
         public readonly width: Parameter | null,
         public readonly height: Parameter | null,
-        public readonly count: Parameter | null
+        public readonly count: Parameter | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAIImageGenerationAdapter | null {
@@ -57,19 +60,45 @@ export class OpenAIImageGenerationAdapter {
             dtype: INTEGER_DTYPES,
             denotation: "openai.images.count"
         });
+        const additionalParameters = extraParameters(
+            signature,
+            {
+                "openai.images.prompt": prompt,
+                "openai.images.width": width,
+                "openai.images.height": height,
+                "openai.images.count": count
+            },
+            [
+                "prompt", "n", "width", "height", "size", "background",
+                "output_format", "output_compression"
+            ]
+        );
         if (
             [width, height, count].some(p => p && !p.optional) ||
-            !validateInputs(signature, [prompt, width, height, count])
+            !additionalParameters
         )
             return null;
         // Exactly one image-list output.
         const [output] = getParameter(signature.outputs, { dtype: "image_list" });
         if (output == null)
             return null;
-        return new OpenAIImageGenerationAdapter(prompt, output, width, height, count);
+        return new OpenAIImageGenerationAdapter(
+            prompt,
+            output,
+            width,
+            height,
+            count,
+            additionalParameters
+        );
     }
 
-    public inputs({ prompt, n, width, height }: ImageGenerationInputs): Record<string, Value> {
+    public inputs({
+        prompt,
+        n,
+        width,
+        height,
+        extra
+    }: ImageGenerationInputs): Record<string, Value> {
         if (typeof prompt !== "string")
             throw new TypeError("prompt is required");
         const inputs: Record<string, Value> = {
@@ -81,7 +110,7 @@ export class OpenAIImageGenerationAdapter {
             inputs[this.width.name] = width;
         if (this.height && height != null)
             inputs[this.height.name] = height;
-        return inputs;
+        return bindExtraInputs(inputs, extra, this.additionalParameters);
     }
 
     public adapt(prediction: Prediction, options: OpenAIImageOptions = {}): Promise<ImageResponse> {

@@ -14,3 +14,5 @@ export * from "./speech"
 export * from "./transcriptions"
 export * from "./system-one"
 export * from "./types"
+
+export type { Extra, JsonValue } from "./extra"

@@ -7,13 +7,15 @@ import { decode } from "base64-arraybuffer"
 import { getFxnc } from "../../c"
 import { isTensor } from "../../types"
 import type { Image, Parameter, Prediction, Signature, Tensor, Value } from "../../types"
-import { ChatCompletionChunkSchema, ChatCompletionMessageSchema } from "./_schema"
 import type {
     ChatCompletion, ChatCompletionChunk, ChatCompletionMessage,
-    ChatCompletionFunctionTool, ChatCompletionToolChoice, ChatCompletionReasoningEffort
+    ChatCompletionFunctionTool, ChatCompletionToolChoice,
+    ChatCompletionReasoningEffort
 } from "./types"
 import { readImage } from "./edits"
-import { FLOAT_DTYPES, getParameter, INTEGER_DTYPES, result, validateInputs } from "./_utils"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
+import { ChatCompletionChunkSchema, ChatCompletionMessageSchema } from "./_schema"
+import { FLOAT_DTYPES, getParameter, INTEGER_DTYPES, result } from "./_utils"
 
 export interface CompletionInputs {
     messages: ChatCompletionMessage[];
@@ -28,6 +30,7 @@ export interface CompletionInputs {
     frequency_penalty?: number | null;
     presence_penalty?: number | null;
     stop?: string[] | null;
+    extra?: Extra | null;
 }
 
 export interface OpenAICompletionsOptions {
@@ -52,7 +55,8 @@ export class OpenAICompletionsAdapter {
         public readonly response_format: Parameter | null,
         public readonly reasoning_effort: Parameter | null,
         public readonly tools: Parameter | null,
-        public readonly stop: Parameter | null
+        public readonly stop: Parameter | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAICompletionsAdapter | null {
@@ -114,11 +118,38 @@ export class OpenAICompletionsAdapter {
             dtype: "list",
             denotation: "openai.chat.completions.stop"
         });
-        if (!validateInputs(signature, [messages, images, audios, temperature, top_p, seed, max_completion_tokens,
-            frequency_penalty, presence_penalty, response_format, reasoning_effort, tools, stop]))
+        const additionalParameters = extraParameters(
+            signature,
+            {
+                "openai.chat.completions.messages": messages,
+                "openai.chat.completions.images": images,
+                "openai.chat.completions.audios": audios,
+                "openai.chat.completions.temperature": temperature,
+                "openai.chat.completions.top_p": top_p,
+                "openai.chat.completions.seed": seed,
+                "openai.chat.completions.max_output_tokens": max_completion_tokens,
+                "openai.chat.completions.frequency_penalty": frequency_penalty,
+                "openai.chat.completions.presence_penalty": presence_penalty,
+                "openai.chat.completions.response_format": response_format,
+                "openai.chat.completions.reasoning_effort": reasoning_effort,
+                "openai.chat.completions.tools": tools,
+                "openai.chat.completions.stop": stop
+            },
+            [
+                "messages", "temperature", "top_p", "seed",
+                "max_completion_tokens", "max_output_tokens",
+                "frequency_penalty", "presence_penalty",
+                "response_format", "reasoning_effort",
+                "tools", "tool_choice", "stop",
+                "stop_sequences", "stream_options"
+            ]
+        );
+        if (!additionalParameters)
             return null;
         // Preserve the original index if the predictor has other outputs.
-        const outputs = signature.outputs.map((p, i) => ({ p, i })).filter(({ p }) => p.dtype === "dict" && p.schema?.title === "ChatCompletionChunk");
+        const outputs = signature.outputs
+            .map((p, i) => ({ p, i }))
+            .filter(({ p }) => p.dtype === "dict" && p.schema?.title === "ChatCompletionChunk");
         if (outputs.length !== 1)
             return null;
         return new OpenAICompletionsAdapter(
@@ -135,7 +166,8 @@ export class OpenAICompletionsAdapter {
             response_format,
             reasoning_effort,
             tools,
-            stop
+            stop,
+            additionalParameters
         );
     }
 
@@ -178,7 +210,7 @@ export class OpenAICompletionsAdapter {
             inputs[this.reasoning_effort.name] = params.reasoning_effort;
         if (this.stop && params.stop != null)
             inputs[this.stop.name] = params.stop;
-        return inputs;
+        return bindExtraInputs(inputs, params.extra, this.additionalParameters);
     }
 
     public async *adapt(
@@ -229,7 +261,8 @@ async function normalizeConversation(
     const audios: Tensor[] = [];
     for (const raw of messages) {
         const parsed = ChatCompletionMessageSchema.safeParse(raw);
-        if (!parsed.success) throw new TypeError("Invalid chat message");
+        if (!parsed.success)
+            throw new TypeError("Invalid chat message");
         const message = parsed.data;
         const wire: Record<string, unknown> = Object.fromEntries(Object.entries(message).filter(([, v]) => v != null));
         if (message.role === "assistant" && message.content == null)
@@ -244,20 +277,24 @@ async function normalizeConversation(
             const parts: unknown[] = [];
             for (const part of message.content) {
                 if (part.type === "image_url") {
-                    if (!imagesParam) throw new TypeError("This predictor does not support image content");
+                    if (!imagesParam)
+                        throw new TypeError("This predictor does not support image content");
                     images.push(await readImage(part.image_url.url));
                     parts.push({ type: "image" });
                 } else if (part.type === "input_audio") {
-                    if (!audiosParam) throw new TypeError("This predictor does not support audio content");
+                    if (!audiosParam)
+                        throw new TypeError("This predictor does not support audio content");
                     const { FXNValue } = await getFxnc();
                     const value = FXNValue.createFromBuffer(decode(part.input_audio.data), `audio/${part.input_audio.format};rate=${audiosParam.sampleRate}`);
                     try {
                         const audio = value.toObject();
-                        if (!isTensor(audio)) throw new TypeError("Failed to decode audio content");
+                        if (!isTensor(audio))
+                            throw new TypeError("Failed to decode audio content");
                         audios.push(audio);
                     } finally { value.dispose(); }
                     parts.push({ type: "audio" });
-                } else if (part.type === "file") throw new TypeError("File content parts are not supported");
+                } else if (part.type === "file")
+                    throw new TypeError("File content parts are not supported");
                 else parts.push(part);
             }
             wire.content = parts;

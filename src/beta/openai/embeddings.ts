@@ -5,14 +5,14 @@
 
 import type { PredictionService, PredictorService } from "../../services"
 import type { Acceleration } from "../../types"
-import { OpenAIEmbeddingsAdapter, type EmbeddingInput, type OpenAIEmbeddingsOptions } from "../adapters/embeddings"
+import { OpenAIEmbeddingsAdapter, type EmbeddingInputs, type OpenAIEmbeddingsOptions } from "../adapters/embeddings"
+import type { Extra } from "../adapters/extra"
 import type { CreateEmbeddingResponse } from "../adapters/types"
 
-export interface EmbeddingCreateParams extends OpenAIEmbeddingsOptions {
-    input: EmbeddingInput | EmbeddingInput[];
+export interface EmbeddingCreateParams extends Omit<EmbeddingInputs, "extra">, OpenAIEmbeddingsOptions {
     model: string;
-    dimensions?: number;
     acceleration?: Acceleration;
+    [name: string]: unknown;
 }
 
 export class EmbeddingService {
@@ -25,7 +25,14 @@ export class EmbeddingService {
     ) { }
 
     public async create(params: EmbeddingCreateParams): Promise<CreateEmbeddingResponse> {
-        const { model: tag, acceleration = "local_auto" } = params;
+        const {
+            model: tag,
+            acceleration = "local_auto",
+            input,
+            dimensions,
+            encoding_format,
+            ...extra
+        } = params;
         let adapter = this.adapters.get(tag);
         if (!adapter) {
             const predictor = await this.predictors.retrieve({ tag });
@@ -36,8 +43,16 @@ export class EmbeddingService {
                 throw new TypeError(`${tag} has an incompatible signature for embeddings`);
             this.adapters.set(tag, adapter);
         }
-        const inputs = await adapter.inputs(params);
-        const prediction = await this.predictions.create({ tag, inputs, acceleration });
-        return adapter.adapt(prediction, { encoding_format: params.encoding_format });
+        const inputs = await adapter.inputs({
+            input,
+            dimensions,
+            extra: extra as Extra
+        });
+        const prediction = await this.predictions.create({
+            tag,
+            inputs,
+            acceleration
+        });
+        return adapter.adapt(prediction, { encoding_format });
     }
 }

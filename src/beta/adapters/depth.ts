@@ -8,8 +8,9 @@ import { getFxnc } from "../../c"
 import { isTensor } from "../../types"
 import type { Parameter, Prediction, Signature, Tensor, Value } from "../../types"
 import { imageList, type ImageEditInputs } from "./edits"
+import { bindExtraInputs, extraParameters } from "./extra"
 import type { ImageResponse } from "./types"
-import { created, getParameter, INTEGER_DTYPES, result, validateInputs } from "./_utils"
+import { created, getParameter, INTEGER_DTYPES, result } from "./_utils"
 
 export interface OpenAIDepthOptions {
     format?: "npy" | "npz";
@@ -25,7 +26,8 @@ export class OpenAIDepthAdapter {
         public readonly output: number,
         public readonly width: Parameter | null,
         public readonly height: Parameter | null,
-        public readonly count: Parameter | null
+        public readonly count: Parameter | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAIDepthAdapter | null {
@@ -55,8 +57,21 @@ export class OpenAIDepthAdapter {
             dtype: INTEGER_DTYPES,
             denotation: "openai.images.count"
         });
+        const additionalParameters = extraParameters(
+            signature, {
+                "openai.images.prompt": prompt,
+                "openai.images.width": width,
+                "openai.images.height": height,
+                "openai.images.count": count,
+                "openai.chat.completions.images": images
+            },
+            [
+                "prompt", "n", "width", "height", "size", "background",
+                "output_format", "output_compression", "images", "image"
+            ]
+        );
         if ([width, height, count].some(p => p && !p.optional) ||
-            !validateInputs(signature, [prompt, images, width, height, count]))
+            !additionalParameters)
             return null;
         // One list of depth maps, never a generic array-list output.
         const [output] = getParameter(signature.outputs, {
@@ -65,10 +80,25 @@ export class OpenAIDepthAdapter {
         });
         if (output == null)
             return null;
-        return new OpenAIDepthAdapter(prompt, images, output, width, height, count);
+        return new OpenAIDepthAdapter(
+            prompt,
+            images,
+            output,
+            width,
+            height,
+            count,
+            additionalParameters
+        );
     }
 
-    public async inputs({ images, prompt, n, width, height }: ImageEditInputs): Promise<Record<string, Value>> {
+    public async inputs({
+        images,
+        prompt,
+        n,
+        width,
+        height,
+        extra
+    }: ImageEditInputs): Promise<Record<string, Value>> {
         const inputs: Record<string, Value> = {
             [this.images.name]: await imageList(images)
         };
@@ -80,7 +110,7 @@ export class OpenAIDepthAdapter {
             inputs[this.width.name] = width;
         if (this.height && height != null)
             inputs[this.height.name] = height;
-        return inputs;
+        return bindExtraInputs(inputs, extra, this.additionalParameters);
     }
 
     public async adapt(
@@ -101,7 +131,8 @@ export class OpenAIDepthAdapter {
                 map.shape[0] * map.shape[1] !== map.data.length
             )
                 throw new TypeError("Each depth map must be a nonempty (H,W) float32 or float64 tensor");
-            if (format === "npy") return { b64_json: encode(npy(map)) };
+            if (format === "npy")
+                return { b64_json: encode(npy(map)) };
             const { FXNValue } = await getFxnc();
             const value = FXNValue.createArray(map.data, map.shape, 0);
             try { return { b64_json: encode(value.serialize()) }; }

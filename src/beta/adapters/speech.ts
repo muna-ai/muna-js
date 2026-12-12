@@ -6,15 +6,24 @@
 import { getFxnc } from "../../c"
 import { isTensor } from "../../types"
 import type { Parameter, Prediction, Signature, Value } from "../../types"
-import { FLOAT_DTYPES, getParameter, result, validateInputs } from "./_utils"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
+import { FLOAT_DTYPES, getParameter, result } from "./_utils"
 
 export type SpeechResponseFormat = "aac" | "flac" | "mp3" | "opus" | "pcm" | "wav";
 export type SpeechStreamFormat = "audio" | "sse";
+
 export interface OpenAISpeechOptions {
     response_format?: SpeechResponseFormat;
     stream_format?: SpeechStreamFormat;
 }
-export interface SpeechInputs { input: string; voice: string; speed?: number; }
+
+export interface SpeechInputs {
+    input: string;
+    voice?: string;
+    speed?: number;
+    instructions?: string;
+    extra?: Extra | null;
+}
 
 export class OpenAISpeechAdapter {
 
@@ -22,33 +31,49 @@ export class OpenAISpeechAdapter {
 
     private constructor(
         public readonly input: Parameter,
-        public readonly voice: Parameter,
+        public readonly voice: Parameter | null,
         public readonly output: number,
         public readonly sampleRate: number,
-        public readonly speed: Parameter | null
+        public readonly speed: Parameter | null,
+        public readonly instructions: Parameter | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAISpeechAdapter | null {
         signature = structuredClone(signature);
-        const required = signature.inputs.filter(p => !p.optional);
-        // Voice is also a string; it must never be mistaken for the text.
-        const [, voice] = getParameter(required, {
+        // Explicit prompt annotations opt in; fixed-voice models need no voice input.
+        const [, input] = getParameter(signature.inputs, {
+            dtype: "string",
+            denotation: "openai.audio.speech.input"
+        });
+        const [, voice] = getParameter(signature.inputs, {
             dtype: "string",
             denotation: "openai.audio.speech.voice"
         });
-        if (!voice)
-            return null;
-        const [, input] = getParameter(
-            required.filter(p => p.name !== voice.name),
-            { dtype: "string" }
-        );
-        if (!input)
-            return null;
         const [, speed] = getParameter(signature.inputs, {
             dtype: FLOAT_DTYPES,
             denotation: "openai.audio.speech.speed"
         });
-        if (!validateInputs(signature, [input, voice, speed]))
+        const [, instructions] = getParameter(signature.inputs, {
+            dtype: "string",
+            denotation: "openai.audio.speech.instructions"
+        });
+        // Optional roles must still be unambiguous and have the correct dtype.
+        for (const [role, matched] of Object.entries({ input, voice, speed, instructions })) {
+            const count = signature.inputs.filter(p => p.denotation === `openai.audio.speech.${role}`).length;
+            if (count > 1 || (count > 0 && !matched))
+                return null;
+        }
+        const additionalParameters = extraParameters(
+            signature, {
+                "openai.audio.speech.input": input,
+                "openai.audio.speech.voice": voice,
+                "openai.audio.speech.speed": speed,
+                "openai.audio.speech.instructions": instructions
+            },
+            ["input", "voice", "speed", "instructions"]
+        );
+        if (!input || !additionalParameters)
             return null;
         const [output, audio] = getParameter(signature.outputs, {
             dtype: "float32",
@@ -60,16 +85,44 @@ export class OpenAISpeechAdapter {
             !(audio.sampleRate > 0)
         )
             return null;
-        return new OpenAISpeechAdapter(input, voice, output, audio.sampleRate, speed);
+        return new OpenAISpeechAdapter(
+            input,
+            voice,
+            output,
+            audio.sampleRate,
+            speed,
+            instructions,
+            additionalParameters
+        );
     }
 
-    public inputs({ input, voice, speed = 1 }: SpeechInputs): Record<string, Value> {
+    public inputs({
+        input,
+        voice,
+        speed = 1,
+        instructions,
+        extra
+    }: SpeechInputs): Record<string, Value> {
         const inputs: Record<string, Value> = {
-            [this.input.name]: input,
-            [this.voice.name]: voice
+            [this.input.name]: input
         };
-        if (this.speed) inputs[this.speed.name] = speed;
-        return inputs;
+        if (this.voice) {
+            if (voice != null)
+                inputs[this.voice.name] = voice;
+            else if (!this.voice.optional)
+                throw new TypeError("This speech predictor requires a voice");
+        }
+        if (this.instructions) {
+            if (instructions != null)
+                inputs[this.instructions.name] = instructions;
+            else if (!this.instructions.optional)
+                throw new TypeError("This speech predictor requires instructions");
+        } else if (instructions?.trim()) {
+            throw new TypeError("This speech predictor does not support instructions");
+        }
+        if (this.speed)
+            inputs[this.speed.name] = speed;
+        return bindExtraInputs(inputs, extra, this.additionalParameters);
     }
 
     public async adapt(

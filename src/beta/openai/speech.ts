@@ -5,12 +5,15 @@
 
 import type { PredictionService, PredictorService } from "../../services"
 import type { Acceleration } from "../../types"
+import type { Extra } from "../adapters/extra"
 import { OpenAISpeechAdapter, type OpenAISpeechOptions, type SpeechInputs } from "../adapters/speech"
 
 export type { SpeechResponseFormat, SpeechStreamFormat } from "../adapters/speech"
-export interface SpeechCreateParams extends SpeechInputs, OpenAISpeechOptions {
+
+export interface SpeechCreateParams extends Omit<SpeechInputs, "extra">, OpenAISpeechOptions {
     model: string;
     acceleration?: Acceleration;
+    [name: string]: unknown;
 }
 
 export class SpeechService {
@@ -23,7 +26,17 @@ export class SpeechService {
     ) { }
 
     public async create(params: SpeechCreateParams): Promise<Response> {
-        const { model: tag, acceleration = "local_auto" } = params;
+        const {
+            model: tag,
+            acceleration = "local_auto",
+            input,
+            voice,
+            speed,
+            instructions,
+            response_format,
+            stream_format,
+            ...extra
+        } = params;
         let adapter = this.adapters.get(tag);
         if (!adapter) {
             const predictor = await this.predictors.retrieve({ tag });
@@ -34,8 +47,14 @@ export class SpeechService {
                 throw new TypeError(`${tag} has an incompatible signature for speech generation`);
             this.adapters.set(tag, adapter);
         }
-        const inputs = adapter.inputs(params);
+        const inputs = adapter.inputs({
+            input,
+            voice,
+            speed,
+            instructions,
+            extra: extra as Extra
+        });
         const prediction = await this.predictions.create({ tag, inputs, acceleration });
-        return adapter.adapt(prediction, params);
+        return adapter.adapt(prediction, { response_format, stream_format });
     }
 }

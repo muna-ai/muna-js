@@ -7,9 +7,10 @@ import { decode } from "base64-arraybuffer"
 import { getFxnc } from "../../c"
 import { isImage } from "../../types"
 import type { Image, Parameter, Prediction, Signature, Value } from "../../types"
-import type { ImageResponse } from "./types"
+import { bindExtraInputs, extraParameters, type Extra } from "./extra"
 import { imageResponse, type OpenAIImageOptions } from "./images"
-import { getParameter, INTEGER_DTYPES, validateInputs } from "./_utils"
+import type { ImageResponse } from "./types"
+import { getParameter, INTEGER_DTYPES } from "./_utils"
 
 export type ImageInput = Image | Blob | ArrayBuffer | Uint8Array | string;
 
@@ -19,6 +20,7 @@ export interface ImageEditInputs {
     n?: number;
     width?: number;
     height?: number;
+    extra?: Extra | null;
 }
 
 export class OpenAIImageEditAdapter {
@@ -31,7 +33,8 @@ export class OpenAIImageEditAdapter {
         public readonly output: number,
         public readonly width: Parameter | null,
         public readonly height: Parameter | null,
-        public readonly count: Parameter | null
+        public readonly count: Parameter | null,
+        public readonly additionalParameters: Record<string, Parameter>
     ) { }
 
     public static fromSignature(signature: Signature): OpenAIImageEditAdapter | null {
@@ -61,18 +64,39 @@ export class OpenAIImageEditAdapter {
             dtype: INTEGER_DTYPES,
             denotation: "openai.images.count"
         });
+        const additionalParameters = extraParameters(
+            signature,
+            {
+                "openai.images.prompt": prompt,
+                "openai.images.width": width,
+                "openai.images.height": height,
+                "openai.images.count": count,
+                "openai.chat.completions.images": images
+            },
+            [
+                "prompt", "n", "width", "height", "size", "background",
+                "output_format", "output_compression", "images", "image"
+            ]
+        );
         if (
             [width, height, count].some(p => p && !p.optional) ||
-            !validateInputs(signature, [prompt, images, width, height, count])
+            !additionalParameters
         )
             return null;
         const [output] = getParameter(signature.outputs, { dtype: "image_list" });
         if (output == null)
             return null;
-        return new OpenAIImageEditAdapter(prompt, images, output, width, height, count);
+        return new OpenAIImageEditAdapter(prompt, images, output, width, height, count, additionalParameters);
     }
 
-    public async inputs({ images, prompt, n, width, height }: ImageEditInputs): Promise<Record<string, Value>> {
+    public async inputs({
+        images,
+        prompt,
+        n,
+        width,
+        height,
+        extra
+    }: ImageEditInputs): Promise<Record<string, Value>> {
         const inputs: Record<string, Value> = {
             [this.images.name]: await imageList(images)
         };
@@ -84,7 +108,7 @@ export class OpenAIImageEditAdapter {
             inputs[this.width.name] = width;
         if (this.height && height != null)
             inputs[this.height.name] = height;
-        return inputs;
+        return bindExtraInputs(inputs, extra, this.additionalParameters);
     }
 
     public adapt(
@@ -101,7 +125,9 @@ export async function imageList(images: ImageInput[]): Promise<Image[]> {
     return Promise.all(images.map(readImage));
 }
 
-/** Native pixels stay native; encoded inputs are decoded only during binding. */
+/**
+ * Native pixels stay native; encoded inputs are decoded only during binding.
+ */
 export async function readImage(image: ImageInput): Promise<Image> {
     if (isImage(image))
         return image;
@@ -129,7 +155,8 @@ export async function readImage(image: ImageInput): Promise<Image> {
     const value = FXNValue.createFromBuffer(buffer, mime);
     try {
         const decoded = value.toObject();
-        if (!isImage(decoded)) throw new TypeError("Failed to decode image");
+        if (!isImage(decoded))
+            throw new TypeError("Failed to decode image");
         return decoded;
     } finally { value.dispose(); }
 }
