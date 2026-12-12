@@ -1,6 +1,6 @@
 {
   "name": "muna",
-  "version": "0.0.63",
+  "version": "0.0.64",
   "description": "Run AI models anywhere.",
   "scripts": {
     "build": "npm run clean && npm run build:esm && npm run build:umd",
