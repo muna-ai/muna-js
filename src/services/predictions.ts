@@ -84,7 +84,7 @@ export class PredictionService {
     private readonly cache: Map<string, PredictorCacheEntry>;
     private readonly locks: Map<string, Promise<void>>;
     private readonly predictionCache: PredictionCache;
-    private readonly worker: LocalPredictionLike | null;
+    private worker: LocalPredictionLike | null | undefined;
     private readonly loadFxnc: typeof getFxnc;
 
     public constructor(
@@ -96,9 +96,9 @@ export class PredictionService {
         this.cache = new Map<string, PredictorCacheEntry>();
         this.locks = new Map<string, Promise<void>>();
         this.predictionCache = new PredictionCache(cacheStorage ?? createPredictionCacheStorage());
-        // Browsers run native predictions in a worker; Node runs them here.
         // An explicit storage instance is also used by the worker itself.
-        this.worker = cacheStorage ? null : createLocalPredictionWorker(client);
+        // Otherwise defer worker creation until the first local request.
+        this.worker = cacheStorage ? null : undefined;
         this.loadFxnc = loadFxnc;
     }
 
@@ -113,8 +113,10 @@ export class PredictionService {
         const { inputs, acceleration = "local_auto" } = input;
         // Missing inputs resolve metadata; empty inputs only stage resources.
         // Both stay local even when remote acceleration was requested.
-        if (!inputs || Object.keys(inputs).length === 0 || acceleration.startsWith("local_"))
-            return this.worker ? this.worker.create(input) : this.createLocalPrediction(input);
+        if (!inputs || Object.keys(inputs).length === 0 || acceleration.startsWith("local_")) {
+            const worker = this.getLocalWorker();
+            return worker ? worker.create(input) : this.createLocalPrediction(input);
+        }
         return this.createRemotePrediction(input);
     }
 
@@ -125,9 +127,10 @@ export class PredictionService {
      */
     public async * stream(input: CreatePredictionInput): AsyncGenerator<Prediction> {
         const { acceleration = "local_auto" } = input;
-        if (acceleration.startsWith("local_"))
-            yield* this.worker ? this.worker.stream(input) : this.streamLocalPrediction(input);
-        else
+        if (acceleration.startsWith("local_")) {
+            const worker = this.getLocalWorker();
+            yield* worker ? worker.stream(input) : this.streamLocalPrediction(input);
+        } else
             yield* this.streamRemotePrediction(input);
     }
 
@@ -148,6 +151,16 @@ export class PredictionService {
                 deleted = true;
             }
         return deleted;
+    }
+
+    /**
+     * Start the browser worker only when a local request needs it.
+     * Node and worker-internal services keep running predictions in process.
+     */
+    private getLocalWorker(): LocalPredictionLike | null {
+        if (this.worker === undefined)
+            this.worker = createLocalPredictionWorker(this.client);
+        return this.worker;
     }
 
     /**

@@ -1,5 +1,5 @@
 ## 0.0.64
-*INCOMPLETE*
++ Minor stability improvements.
 
 ## 0.0.63
 + Minor updates.
